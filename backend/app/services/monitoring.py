@@ -1,7 +1,7 @@
 from sqlmodel import Session, select
 from app.models import AIUsageLog, User
 from app.database import engine
-from datetime import datetime
+from datetime import datetime, timezone
 from fastapi import HTTPException
 
 # Pricing (example values)
@@ -54,9 +54,9 @@ class MonitoringService:
             # The prompt says: "if user exceeds limit".
             # Let's count total usage for current month.
             
-            # Start of current month
-            now = datetime.utcnow()
-            start_of_month = datetime(now.year, now.month, 1)
+            # Start of current month (UTC timezone-aware for SQLModel/SQLAlchemy)
+            now = datetime.now(timezone.utc)
+            start_of_month = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
             
             statement = select(AIUsageLog).where(
                 AIUsageLog.user_id == user_id, 

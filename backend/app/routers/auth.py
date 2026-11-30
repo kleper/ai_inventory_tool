@@ -4,7 +4,7 @@ from app.database import get_session
 from app.models import User, Invitation
 from pydantic import BaseModel
 from typing import Optional
-from datetime import datetime
+from datetime import datetime, timezone
 from app.services.security import verify_password, get_password_hash, create_access_token
 from app.dependencies.auth import get_current_user
 from app.core.limiter import limiter
@@ -61,7 +61,12 @@ async def validate_registration(
     if not invite:
         raise HTTPException(status_code=403, detail="No valid invitation found.")
         
-    if invite.expires_at < datetime.utcnow():
+    expires_at = (
+        invite.expires_at
+        if invite.expires_at.tzinfo
+        else invite.expires_at.replace(tzinfo=timezone.utc)
+    )
+    if expires_at < datetime.now(timezone.utc):
         invite.status = "EXPIRED"
         session.add(invite)
         session.commit()
@@ -93,7 +98,12 @@ async def complete_registration(
     if not invite:
         raise HTTPException(status_code=400, detail="Invalid or expired token.")
         
-    if invite.expires_at < datetime.utcnow():
+    expires_at = (
+        invite.expires_at
+        if invite.expires_at.tzinfo
+        else invite.expires_at.replace(tzinfo=timezone.utc)
+    )
+    if expires_at < datetime.now(timezone.utc):
         invite.status = "EXPIRED"
         session.add(invite)
         session.commit()

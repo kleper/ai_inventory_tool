@@ -6,7 +6,7 @@ from app.dependencies.auth import require_admin
 from app.models import User, Invitation
 from typing import List
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from app.core.limiter import limiter
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"], dependencies=[Depends(require_admin)])
@@ -49,7 +49,7 @@ async def create_invitation(
 
     # Generate token
     token = secrets.token_urlsafe(32)
-    expires = datetime.utcnow() + timedelta(days=7)
+    expires = datetime.now(timezone.utc) + timedelta(days=7)
     
     invite = Invitation(
         email=email,
@@ -105,9 +105,14 @@ async def resend_invitation(
     # but rotating is more secure if lost. 
     # Let's keep same for simplicity unless expired.
     
-    if invite.expires_at < datetime.utcnow():
+    expires_at = (
+        invite.expires_at
+        if invite.expires_at.tzinfo
+        else invite.expires_at.replace(tzinfo=timezone.utc)
+    )
+    if expires_at < datetime.now(timezone.utc):
         # If expired, un-expire and extend
-        invite.expires_at = datetime.utcnow() + timedelta(days=7)
+        invite.expires_at = datetime.now(timezone.utc) + timedelta(days=7)
         invite.status = "PENDING"
         session.add(invite)
         session.commit()

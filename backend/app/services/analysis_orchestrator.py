@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from sqlmodel import Session, select
+from sqlalchemy.orm.attributes import flag_modified
 from app.models import Item, InventoryGroup
 from app.services.llm_service import get_llm_service, LLMService
 from app.services.currency_service import currency_service
@@ -116,11 +117,10 @@ async def analyze_item_background(item_id: int):
             item = session.get(Item, item_id)
             if item:
                 item.status = "error"
-                # create meta_data dict if None
-                if item.meta_data is None:
-                    item.meta_data = {}
-                # Store error message in metadata for debugging/UI
-                item.meta_data["last_error"] = str(e)
+                meta = dict(item.meta_data or {})
+                meta["last_error"] = str(e)
+                item.meta_data = meta
+                flag_modified(item, "meta_data")
                 session.add(item)
                 session.commit()
 
