@@ -1,6 +1,6 @@
 from fastapi import UploadFile
 import base64
-from openai import OpenAI, AsyncOpenAI
+from openai import OpenAI, AsyncOpenAI, Timeout
 from pydantic import BaseModel
 from typing import Optional, List
 import json
@@ -54,12 +54,19 @@ class MatchingResult(BaseModel):
     confidence_score: float # 0.0 a 1.0
 
 class LLMService:
-    def __init__(self, api_key: Optional[str] = None, base_url: Optional[str] = None, model: Optional[str] = None):
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        base_url: Optional[str] = None,
+        model: Optional[str] = None,
+        timeout: Optional[float] = None,
+    ):
         self.api_key = api_key or settings.LLM_API_KEY
         self.base_url = base_url or settings.LLM_BASE_URL
         self.model = model or settings.LLM_MODEL or "gpt-4o"
         self.provider = settings.LLM_PROVIDER.upper()
         self.gemini_key = settings.GEMINI_API_KEY
+        self.timeout = timeout if timeout is not None else settings.LLM_TIMEOUT
 
         # Fallback to legacy OPENAI_API_KEY if LLM_API_KEY not set and using OPENAI
         if self.provider == "OPENAI" and not self.api_key:
@@ -80,6 +87,27 @@ class LLMService:
         
         if self.provider == "GEMINI" and not self.gemini_key:
              logger.warning("Gemini API Key is missing. Service will fail.")
+
+    def _build_client_timeout(self) -> Timeout:
+        """Build an explicit timeout suitable for slow multimodal/CPU models."""
+        return Timeout(
+            timeout=self.timeout,
+            connect=30.0,
+            read=self.timeout,
+            write=60.0,
+            pool=30.0,
+        )
+
+    def _build_openai_client(self) -> AsyncOpenAI:
+        """Create an AsyncOpenAI client with configured endpoint, headers, and timeout."""
+        client_kwargs = {
+            "api_key": self.api_key,
+            "base_url": self.base_url,
+            "timeout": self._build_client_timeout(),
+        }
+        if self.extra_headers:
+            client_kwargs["default_headers"] = self.extra_headers
+        return AsyncOpenAI(**client_kwargs)
 
     async def _call_openai_with_retry(self, client, **kwargs):
         """Custom wrapper to smartly retry OpenAI/OpenRouter calls on 429 RateLimitError"""
@@ -105,6 +133,16 @@ class LLMService:
         max_attempts = 10
         for attempt in range(max_attempts):
             try:
+                if kwargs.get("stream"):
+                    stream = await client.chat.completions.create(**kwargs)
+                    parts: List[str] = []
+                    async for chunk in stream:
+                        if not chunk.choices:
+                            continue
+                        delta = chunk.choices[0].delta
+                        if delta and delta.content:
+                            parts.append(delta.content)
+                    return "".join(parts)
                 return await client.chat.completions.create(**kwargs)
             except non_retryable:
                 raise
@@ -241,13 +279,7 @@ MODO LUGARES (COMERCIAL):
 """
 
         try:
-            client_kwargs = {
-                "api_key": self.api_key,
-                "base_url": self.base_url,
-            }
-            if self.extra_headers:
-                client_kwargs["default_headers"] = self.extra_headers
-            client = AsyncOpenAI(**client_kwargs)
+            client = self._build_openai_client()
             system_prompt = f"""Eres un asistente experto en inventarios y registro. Tu tarea es analizar imágenes y extraer datos estructurados en formato JSON.
 {context_str}
 Reglas Generales:
@@ -327,15 +359,15 @@ Reglas para Objetos:
                 "model": self.model,
                 "messages": messages,
                 "max_tokens": 2048,
+                "stream": True,
             }
             if custom_response_format is not None:
                 request_kwargs["response_format"] = custom_response_format
 
-            response = await self._call_openai_with_retry(
+            content = await self._call_openai_with_retry(
                 client,
                 **request_kwargs,
             )
-            content = response.choices[0].message.content
 
             # Robust parsing (shared logic could be extracted)
             data = self._parse_json_robust(content)
@@ -457,7 +489,7 @@ Reglas para Objetos:
         mime_type = self._get_mime_type(optimized_image_bytes)
         
         try:
-            client = AsyncOpenAI(api_key=self.api_key, base_url=self.base_url)
+            client = self._build_openai_client()
             response = await client.beta.chat.completions.parse(
                 model=self.model,
                 messages=[

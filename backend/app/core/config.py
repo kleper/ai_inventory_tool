@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     LLM_MODEL: str = "gpt-4o"
     LLM_BASE_URL: Optional[str] = None
     LLM_PROVIDER: str = "OPENAI" # OPENAI | GEMINI
+    LLM_TIMEOUT: float = 300.0
     GEMINI_API_KEY: Optional[str] = None
 
     # Email
