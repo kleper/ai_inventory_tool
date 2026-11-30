@@ -4,6 +4,7 @@ python-multipart
 sqlmodel
 alembic
 psycopg2-binary
+psycopg[binary]
 openai
 python-dotenv
 python-magic
