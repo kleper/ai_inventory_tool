@@ -84,13 +84,30 @@ class LLMService:
     async def _call_openai_with_retry(self, client, **kwargs):
         """Custom wrapper to smartly retry OpenAI/OpenRouter calls on 429 RateLimitError"""
         import asyncio
-        from openai import RateLimitError
+        from openai import (
+            AuthenticationError,
+            BadRequestError,
+            NotFoundError,
+            PermissionDeniedError,
+            RateLimitError,
+            UnprocessableEntityError,
+        )
         import time
+
+        non_retryable = (
+            AuthenticationError,
+            BadRequestError,
+            NotFoundError,
+            PermissionDeniedError,
+            UnprocessableEntityError,
+        )
 
         max_attempts = 10
         for attempt in range(max_attempts):
             try:
                 return await client.chat.completions.create(**kwargs)
+            except non_retryable:
+                raise
             except RateLimitError as e:
                 if attempt == max_attempts - 1:
                     logger.error(f"Rate limit exceeded completely after {max_attempts} attempts. Failing task.")
@@ -224,10 +241,13 @@ MODO LUGARES (COMERCIAL):
 """
 
         try:
-            client = AsyncOpenAI(
-                api_key=self.api_key, 
-                base_url=self.base_url
-            )
+            client_kwargs = {
+                "api_key": self.api_key,
+                "base_url": self.base_url,
+            }
+            if self.extra_headers:
+                client_kwargs["default_headers"] = self.extra_headers
+            client = AsyncOpenAI(**client_kwargs)
             system_prompt = f"""Eres un asistente experto en inventarios y registro. Tu tarea es analizar imágenes y extraer datos estructurados en formato JSON.
 {context_str}
 Reglas Generales:
@@ -250,15 +270,29 @@ Reglas para Objetos:
             # Determine if the model supports vision
             supports_vision = True
             model_lower = self.model.lower()
-            
+
             # Known text-only model identifiers that throw 400 Bad Request with image arrays
-            text_only_markers = ["llama-3.1", "llama-3.3", "8b-instant", "70b-versatile", "mixtral", "gemma"]
+            text_only_markers = [
+                "llama-3.1",
+                "llama-3.3",
+                "8b-instant",
+                "70b-versatile",
+                "mixtral",
+                "gemma-2",
+                "gemma-7b",
+                "gemma-2b",
+            ]
             if any(marker in model_lower for marker in text_only_markers):
                 supports_vision = False
-                
-            # Explicit vision overrides (just explicitly re-enabling if it has 'vision' or is a known vision model)
-            if "vision" in model_lower or "scout" in model_lower:
+
+            # Explicit vision overrides for multimodal model families
+            if any(
+                marker in model_lower
+                for marker in ("vision", "scout", "vl", "gemma-3", "gemma-4")
+            ):
                 supports_vision = True
+
+            if supports_vision:
                 messages = [
                     {
                         "role": "user",
@@ -282,22 +316,30 @@ Reglas para Objetos:
                 ]
 
             # Custom format rules
-            custom_response_format = { "type": "json_object" }
-            if "gemma" in self.model.lower() or "llama" in self.model.lower():
-                 custom_response_format = None
+            custom_response_format = {"type": "json_object"}
+            if any(
+                marker in model_lower
+                for marker in ("llama", "gemma-2", "gemma-7b", "gemma-2b")
+            ):
+                custom_response_format = None
+
+            request_kwargs = {
+                "model": self.model,
+                "messages": messages,
+                "max_tokens": 2048,
+            }
+            if custom_response_format is not None:
+                request_kwargs["response_format"] = custom_response_format
 
             response = await self._call_openai_with_retry(
                 client,
-                model=self.model,
-                messages=messages,
-                max_tokens=300,
-                response_format=custom_response_format
+                **request_kwargs,
             )
             content = response.choices[0].message.content
-            
+
             # Robust parsing (shared logic could be extracted)
             data = self._parse_json_robust(content)
-            
+
             return ItemExtracted(**data)
 
         except Exception as e:
@@ -378,7 +420,9 @@ Reglas para Objetos:
          except Exception as e:
              raise ValueError(f"Gemini Processing failed: {str(e)}")
 
-    def _parse_json_robust(self, content: str) -> dict:
+    def _parse_json_robust(self, content: Optional[str]) -> dict:
+        if not content or not content.strip():
+            raise ValueError("Empty response from LLM")
         try:
             return json.loads(content)
         except json.JSONDecodeError:
